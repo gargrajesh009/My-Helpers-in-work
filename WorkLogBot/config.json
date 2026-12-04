@@ -1,0 +1,8 @@
+﻿{
+    "CheckInEveryMinutes":  120,
+    "IdleAfterMinutes":  5,
+    "AskAboutAwayAfterMinutes":  20,
+    "DayEndTime":  "18:00",
+    "SampleEverySeconds":  60,
+    "DataFolder":  "data"
+}
