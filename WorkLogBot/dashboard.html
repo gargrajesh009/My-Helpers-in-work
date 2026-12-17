@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work Log</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --surface-2: #f2f2f2;
+  --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10); --hover: rgba(11,11,11,0.04);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2;
+  --other: #9a9a9a; --brk: #d6d6d6;
+  --accent: #257de0; --accent-soft: #9dc8f7;
+  --q1: #cce3fd; --q2: #9dc8f7; --q3: #6aabf1; --q4: #338ced; --q5: #2370cd; --q6: #0f4a96;
+  --q-ink-lo: #191919; --q-ink-hi: #ffffff;
+  --ok: #006c10;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --surface-2: #232323;
+    --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,0.10); --hover: rgba(255,255,255,0.05);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef;
+    --other: #6b6b6b; --brk: #3a3a3a;
+    --accent: #338ced; --accent-soft: #1757ac;
+    --q1: #0e3d7e; --q2: #0f4a96; --q3: #1757ac; --q4: #2370cd; --q5: #338ced; --q6: #6aabf1;
+    --q-ink-lo: #ffffff; --q-ink-hi: #0b0b0b;
+    --ok: #53c556;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button { font: inherit; color: inherit; }
+.app { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
+@media (max-width: 900px) { .app { grid-template-columns: 1fr; } }
+
+/* ---------- sidebar ---------- */
+.side { background: var(--surface); border-right: 1px solid var(--border); padding: 20px; }
+.brand { font-weight: 600; font-size: 16px; display: flex; align-items: center; gap: 8px; margin-bottom: 20px; }
+.brand svg { flex: none; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cal-head strong { font-weight: 600; }
+.icon-btn { border: 1px solid var(--border); background: var(--surface); border-radius: 6px;
+  width: 30px; height: 30px; cursor: pointer; display: grid; place-items: center; }
+.icon-btn:hover { background: var(--hover); }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+.cal .dow { font-size: 11px; color: var(--ink-2); text-align: center; padding: 4px 0; }
+.cal button { aspect-ratio: 1; border: 0; border-radius: 6px; background: transparent; cursor: pointer;
+  font-size: 13px; font-variant-numeric: tabular-nums; position: relative; }
+.cal button:hover { box-shadow: inset 0 0 0 1px var(--axis); }
+.cal button.out { color: var(--ink-2); opacity: .45; }
+.cal button.future { color: var(--ink-2); opacity: .35; cursor: default; }
+.cal button.today { font-weight: 700; }
+.cal button.today::after { content: ""; position: absolute; left: 30%; right: 30%; bottom: 4px; height: 2px;
+  border-radius: 1px; background: currentColor; }
+.cal button.sel { box-shadow: inset 0 0 0 2px var(--ink); }
+.cal button.l1 { background: var(--q1); color: var(--q-ink-lo); }
+.cal button.l2 { background: var(--q2); color: var(--q-ink-lo); }
+.cal button.l3 { background: var(--q3); color: var(--q-ink-lo); }
+.cal button.l4 { background: var(--q4); color: #fff; }
+.cal button.l5 { background: var(--q5); color: #fff; }
+.cal button.l6 { background: var(--q6); color: var(--q-ink-hi); }
+.cal-legend { display: flex; align-items: center; gap: 4px; margin-top: 10px; font-size: 11px; color: var(--ink-2); }
+.cal-legend i { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+.side .today-btn { margin-top: 16px; width: 100%; padding: 8px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); cursor: pointer; }
+.side .today-btn:hover { background: var(--hover); }
+.side .hint { margin-top: 16px; font-size: 12px; color: var(--ink-2); }
+kbd { font: 11px ui-monospace, Consolas, monospace; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* ---------- main ---------- */
+main { padding: 24px 28px 48px; max-width: 1200px; width: 100%; }
+.top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+h1 { margin: 0; font-size: 22px; font-weight: 600; }
+.sub { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
+.live { display: inline-flex; align-items: center; gap: 6px; }
+.live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.actions { display: flex; gap: 8px; }
+.btn { border: 1px solid var(--border); background: var(--surface); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+.card h2 { margin: 0 0 2px; font-size: 15px; font-weight: 600; }
+.card .card-sub { color: var(--ink-2); font-size: 12px; margin-bottom: 14px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.grid2 .card { margin-bottom: 0; }
+@media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+.row-gap { margin-bottom: 16px; }
+
+.tiles { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
+@media (max-width: 1100px) { .tiles { grid-template-columns: 1fr 1fr; } }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; }
+.tile .label { color: var(--ink-2); font-size: 12px; }
+.tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; }
+.tile.hero .value { font-size: 48px; line-height: 1.05; }
+.tile .note { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
+
+/* task table */
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 0 8px 8px; border-bottom: 1px solid var(--grid); }
+td { padding: 9px 8px; border-bottom: 1px solid var(--grid); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--hover); }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.taskname { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.apps { color: var(--ink-2); font-size: 12px; margin: 2px 0 0 18px; }
+.barcell { width: 34%; }
+.bar { height: 10px; border-radius: 0 4px 4px 0; min-width: 2px; }
+tfoot td { font-weight: 600; border-top: 1px solid var(--axis); border-bottom: 0; }
+
+/* legend */
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--ink-2); margin-bottom: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* simple bar rows */
+.hrow { display: grid; grid-template-columns: 130px 1fr 64px; align-items: center; gap: 10px; padding: 4px 0; }
+.hrow .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hrow .track { height: 10px; }
+.hrow .fill { height: 10px; border-radius: 0 4px 4px 0; background: var(--accent); min-width: 2px; }
+
+/* check-ins */
+.checkins { list-style: none; margin: 0; padding: 0; }
+.checkins li { display: grid; grid-template-columns: 52px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--grid); }
+.checkins li:last-child { border-bottom: 0; }
+.checkins time { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.checkins .t { font-weight: 500; }
+.checkins .n { color: var(--ink-2); font-size: 13px; }
+
+.title-cell { max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { color: var(--ink-2); padding: 12px 0; }
+.banner { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid #dc3c3d; border-radius: 8px;
+  padding: 12px 16px; margin-bottom: 16px; display: none; }
+.emptyday { text-align: center; padding: 64px 16px; color: var(--ink-2); }
+.emptyday strong { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; }
+
+svg text { fill: var(--ink-2); font-size: 11px; font-family: inherit; }
+.tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.18);
+  padding: 8px 10px; font-size: 12px; max-width: 360px; white-space: pre-line; display: none; }
+.tip b { font-weight: 600; }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--surface);
+  padding: 8px 14px; border-radius: 6px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#0078d4"/><path d="M16 16V7M16 16l7 3" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/></svg>
+      Work Log
+    </div>
+    <div class="cal-head">
+      <button class="icon-btn" id="prevMonth" aria-label="Previous month">&#8249;</button>
+      <strong id="monthLabel"></strong>
+      <button class="icon-btn" id="nextMonth" aria-label="Next month">&#8250;</button>
+    </div>
+    <div class="cal" id="cal" role="grid" aria-label="Calendar"></div>
+    <div class="cal-legend" aria-label="Colour shows hours worked">
+      Hours <i style="background:var(--q1)"></i><i style="background:var(--q2)"></i><i style="background:var(--q3)"></i><i style="background:var(--q4)"></i><i style="background:var(--q5)"></i><i style="background:var(--q6)"></i> 8h+
+    </div>
+    <button class="today-btn" id="todayBtn">Go to today</button>
+    <div class="hint">Pick any day in the calendar. Use <kbd>&larr;</kbd> <kbd>&rarr;</kbd> for the previous or next day.</div>
+  </aside>
+
+  <main>
+    <div class="banner" id="banner">Can't reach Work Log Bot. Make sure it's running (blue clock icon in the tray), then reload this page.</div>
+    <div class="top">
+      <div>
+        <h1 id="dayTitle">&nbsp;</h1>
+        <div class="sub" id="daySub">&nbsp;</div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="prevDay" aria-label="Previous day">&#8249; Prev</button>
+        <button class="btn" id="nextDay" aria-label="Next day">Next &#8250;</button>
+        <button class="btn primary" id="copyBtn">Copy timesheet</button>
+      </div>
+    </div>
+    <div id="content"></div>
+  </main>
+</div>
+<div class="tip" id="tip"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const BREAK = /^(break|lunch|personal|away)\b/i;
+const NO_TASK = '(no task given)';
+const SLOTS = 7;
+const APP_NAMES = { code: 'VS Code', chrome: 'Chrome', msedge: 'Edge', firefox: 'Firefox', 'ms-teams': 'Teams', teams: 'Teams',
+  outlook: 'Outlook', olk: 'Outlook', excel: 'Excel', winword: 'Word', powerpnt: 'PowerPoint', onenote: 'OneNote',
+  explorer: 'File Explorer', windowsterminal: 'Terminal', powershell: 'PowerShell', cmd: 'Command Prompt',
+  slack: 'Slack', zoom: 'Zoom', notepad: 'Notepad', 'notepad++': 'Notepad++', devenv: 'Visual Studio', idea64: 'IntelliJ',
+  acrobat: 'Acrobat', acrord32: 'Acrobat Reader', mstsc: 'Remote Desktop', postman: 'Postman', ssms: 'SQL Server MS' };
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const keyOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const dateOf = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (k, n) => { const d = dateOf(k); d.setDate(d.getDate() + n); return keyOf(d); };
+const todayKey = () => keyOf(new Date());
+const toSec = t => { const [h, m, s] = t.split(':').map(Number); return h * 3600 + m * 60 + (s || 0); };
+const clock = sec => `${pad(Math.floor(sec / 3600) % 24)}:${pad(Math.floor(sec / 60) % 60)}`;
+const dur = sec => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
+const quarter = sec => (Math.round(sec / 900) / 4).toFixed(2);
+const appName = a => APP_NAMES[(a || '').toLowerCase()] || a || 'Unknown';
+
+// ---------------------------------------------------------------- data
+let known = new Set();
+const cache = new Map();
+let state = { key: todayKey(), month: null };
+
+async function loadDayList() {
+  const r = await fetch('/api/days', { cache: 'no-store' });
+  if (!r.ok) throw new Error('days');
+  known = new Set(await r.json());
+}
+async function getDay(key, fresh) {
+  if (!known.has(key)) return null;
+  if (!fresh && cache.has(key)) return cache.get(key);
+  const r = await fetch('/api/day/' + key, { cache: 'no-store' });
+  const d = r.ok ? await r.json() : null;
+  cache.set(key, d ? analyze(d) : null);
+  return cache.get(key);
+}
+
+function analyze(day) {
+  const act = (day.activity || []).map(a => {
+    const s = toSec(a.start);
+    return { ...a, task: a.task || NO_TASK, s, e: s + a.seconds, isBreak: BREAK.test(a.task || '') };
+  }).sort((a, b) => a.s - b.s);
+  const tasks = new Map(), apps = new Map(), wins = new Map();
+  let work = 0, brk = 0, first = Infinity, last = 0;
+  for (const a of act) {
+    a.isBreak ? (brk += a.seconds) : (work += a.seconds);
+    first = Math.min(first, a.s); last = Math.max(last, a.e);
+    const t = tasks.get(a.task) || { name: a.task, sec: 0, isBreak: a.isBreak, apps: new Map() };
+    t.sec += a.seconds;
+    const an = a.away ? 'Away from PC' : appName(a.app);
+    t.apps.set(an, (t.apps.get(an) || 0) + a.seconds);
+    tasks.set(a.task, t);
+    if (!a.isBreak) apps.set(an, (apps.get(an) || 0) + a.seconds);
+    const wk = an + '\u0000' + (a.title || '');
+    const w = wins.get(wk) || { app: an, title: a.title || '(no title)', sec: 0 };
+    w.sec += a.seconds; wins.set(wk, w);
+  }
+  const taskList = [...tasks.values()].sort((a, b) => b.sec - a.sec);
+  // colour follows the task: the biggest tasks get the fixed palette slots, the rest fold into "Other"
+  let slot = 0;
+  for (const t of taskList) {
+    if (t.isBreak) t.color = 'var(--brk)';
+    else if (t.name !== NO_TASK && slot < SLOTS) t.color = `var(--s${++slot})`;
+    else { t.color = 'var(--other)'; t.other = true; }
+  }
+  return {
+    date: day.date, act, checkins: day.checkins || [], tasks: taskList,
+    apps: [...apps.entries()].map(([name, sec]) => ({ name, sec })).sort((a, b) => b.sec - a.sec),
+    windows: [...wins.values()].sort((a, b) => b.sec - a.sec),
+    work, brk, first: act.length ? first : 0, last,
+    colorOf: name => (tasks.get(name) || {}).color || 'var(--other)'
+  };
+}
+
+// ---------------------------------------------------------------- calendar
+function level(sec) {
+  const h = sec / 3600;
+  if (h <= 0) return 0;
+  return h < 1 ? 1 : h < 2.5 ? 2 : h < 4 ? 3 : h < 6 ? 4 : h < 8 ? 5 : 6;
+}
+async function renderCalendar() {
+  const m = state.month;
+  $('#monthLabel').textContent = m.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const startOffset = (m.getDay() + 6) % 7;               // Monday first
+  const start = new Date(m.getFullYear(), m.getMonth(), 1 - startOffset);
+  const today = todayKey();
+  const days = [];
+  for (let i = 0; i < 42; i++) { const d = new Date(start); d.setDate(start.getDate() + i); days.push(d); }
+  const loaded = await Promise.all(days.map(d => getDay(keyOf(d)).catch(() => null)));
+  let html = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="dow">${d}</div>`).join('');
+  days.forEach((d, i) => {
+    const k = keyOf(d), an = loaded[i];
+    const cls = [];
+    if (d.getMonth() !== m.getMonth()) cls.push('out');
+    if (k > today) cls.push('future');
+    if (k === today) cls.push('today');
+    if (k === state.key) cls.push('sel');
+    const lv = an ? level(an.work) : 0;
+    if (lv) cls.push('l' + lv);
+    const label = d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }) +
+      (an ? ` - ${dur(an.work)} worked` : ' - nothing recorded');
+    const tip = an ? `<b>${esc(d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))}</b>\n${dur(an.work)} worked` : '';
+    html += `<button class="${cls.join(' ')}" data-key="${k}" aria-label="${esc(label)}" ${tip ? `data-tip="${esc(tip)}"` : ''} ${k > today ? 'disabled' : ''}>${d.getDate()}</button>`;
+  });
+  $('#cal').innerHTML = html;
+}
+
+// ---------------------------------------------------------------- day view
+async function renderDay(fresh) {
+  const key = state.key;
+  const d = dateOf(key);
+  $('#dayTitle').textContent = d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  $('#nextDay').disabled = key >= todayKey();
+  const an = await getDay(key, fresh);
+  if (key !== state.key) return;               // user moved on meanwhile
+  const isToday = key === todayKey();
+  $('#daySub').innerHTML = isToday
+    ? `<span class="live">Today · updates every minute · last update ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>`
+    : (an ? `${an.checkins.length} check-ins · ${an.tasks.length} tasks` : '&nbsp;');
+  $('#copyBtn').disabled = !an;
+
+  if (!an || !an.act.length && !an.checkins.length) {
+    $('#content').innerHTML = `<div class="card emptyday"><strong>Nothing recorded on this day</strong>
+      ${isToday ? 'The bot records your activity once a minute while you use the PC.' : 'Either it was a day off, or Work Log Bot was not running.'}</div>`;
+    await renderWeek(key);
+    return;
+  }
+
+  const workTasks = an.tasks.filter(t => !t.isBreak).length;
+  $('#content').innerHTML = `
+    <section class="tiles" aria-label="Day totals">
+      <div class="tile hero"><div class="label">Work time</div><div class="value">${dur(an.work)}</div><div class="note">excludes breaks and idle time</div></div>
+      <div class="tile"><div class="label">Timesheet hours</div><div class="value">${quarter(an.work)} h</div><div class="note">rounded to ¼ hour</div></div>
+      <div class="tile"><div class="label">Day span</div><div class="value">${an.act.length ? clock(an.first) + '–' + clock(an.last) : '–'}</div><div class="note">first to last activity</div></div>
+      <div class="tile"><div class="label">Breaks</div><div class="value">${dur(an.brk)}</div><div class="note">labelled break or lunch</div></div>
+      <div class="tile"><div class="label">Tasks</div><div class="value">${workTasks}</div><div class="note">${an.checkins.length} check-ins</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Time by task</h2>
+      <div class="card-sub">Use these for your timesheet. Hours are rounded to the nearest quarter hour.</div>
+      ${taskTable(an)}
+    </section>
+
+    <section class="card">
+      <h2>Timeline</h2>
+      <div class="card-sub">When you worked on what. Empty stretches are idle time or time with the PC locked. Hover for details.</div>
+      ${timelineLegend(an)}
+      <div id="timeline"></div>
+    </section>
+
+    <div class="grid2 row-gap">
+      <section class="card"><h2>Last 7 days</h2><div class="card-sub">Work time per day. Click a day to open it.</div><div id="week"></div></section>
+      <section class="card"><h2>Apps</h2><div class="card-sub">Work time per app, breaks excluded.</div>${appBars(an)}</section>
+    </div>
+
+    <section class="card">
+      <h2>Check-ins and notes</h2>
+      <div class="card-sub">What you told the bot during the day.</div>
+      ${checkinList(an)}
+    </section>
+
+    <section class="card">
+      <h2>Top windows</h2>
+      <div class="card-sub">The windows you spent the most time in.</div>
+      ${windowTable(an)}
+    </section>`;
+  renderTimeline(an);
+  await renderWeek(key);
+}
+
+function taskTable(an) {
+  const max = Math.max(...an.tasks.map(t => t.sec), 1);
+  const rows = an.tasks.map(t => {
+    const apps = [...t.apps.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([n, s]) => `${esc(n)} ${dur(s)}`).join(' · ');
+    const share = an.work ? Math.round(t.sec / (an.work + an.brk) * 100) : 0;
+    const tip = `<b>${esc(t.name)}</b>\n${dur(t.sec)} · ${share}% of tracked time`;
+    return `<tr data-tip="${esc(tip)}">
+      <td><div class="taskname"><span class="sw" style="background:${t.color}"></span>${esc(t.name)}</div><div class="apps">${apps}</div></td>
+      <td class="barcell"><div class="bar" style="width:${(t.sec / max * 100).toFixed(1)}%;background:${t.color}"></div></td>
+      <td class="num">${dur(t.sec)}</td>
+      <td class="num">${t.isBreak ? '–' : quarter(t.sec) + ' h'}</td></tr>`;
+  }).join('');
+  return `<table><thead><tr><th>Task</th><th></th><th class="num">Time</th><th class="num">Timesheet</th></tr></thead>
+    <tbody>${rows}</tbody>
+    <tfoot><tr><td>Total work</td><td></td><td class="num">${dur(an.work)}</td><td class="num">${quarter(an.work)} h</td></tr></tfoot></table>`;
+}
+
+function timelineLegend(an) {
+  const items = [];
+  let other = false;
+  for (const t of an.tasks) {
+    if (t.other) { other = true; continue; }
+    items.push(`<span><i class="sw" style="background:${t.color}"></i>${esc(t.name)}</span>`);
+  }
+  if (other) items.push(`<span><i class="sw" style="background:var(--other)"></i>Other tasks</span>`);
+  if (an.act.some(a => a.away))
+    items.push(`<span><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="3" style="fill:var(--ink-2)"/><rect width="10" height="10" rx="3" fill="url(#hatchKey)"/></svg>Away from PC (meeting, call…)</span>`);
+  return `<svg width="0" height="0" style="position:absolute"><defs><pattern id="hatchKey" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" style="fill:var(--surface)" opacity=".6"/></pattern></defs></svg>
+    <div class="legend">${items.join('')}</div>`;
+}
+
+function renderTimeline(an) {
+  const el = $('#timeline');
+  if (!el) return;
+  if (!an.act.length) { el.innerHTML = '<p class="empty">No activity recorded.</p>'; return; }
+  const h0 = Math.floor(an.first / 3600), h1 = Math.max(h0 + 1, Math.ceil(an.last / 3600));
+  const t0 = h0 * 3600, span = (h1 - h0) * 3600;
+  const W = Math.max(el.clientWidth, 320), barY = 4, barH = 36, H = barY + barH + 22;
+  const x = s => (s - t0) / span * W;
+  let g = `<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+    <rect width="3" height="6" style="fill:var(--surface)" opacity=".55"/></pattern></defs>`;
+  g += `<rect x="0" y="${barY}" width="${W}" height="${barH}" rx="4" style="fill:var(--surface-2)"/>`;
+  const step = (h1 - h0) > 12 ? 2 : 1;
+  for (let h = h0; h <= h1; h += step) {
+    const hx = Math.min(Math.max(x(h * 3600), 0), W);
+    g += `<line x1="${hx}" x2="${hx}" y1="${barY}" y2="${barY + barH + 4}" style="stroke:var(--grid)" stroke-width="1"/>`;
+    const anchor = h === h0 ? 'start' : h === h1 ? 'end' : 'middle';
+    g += `<text x="${hx}" y="${H - 4}" text-anchor="${anchor}">${pad(h % 24)}:00</text>`;
+  }
+  an.act.forEach((a, i) => {
+    let sx = x(a.s), w = Math.max(1, a.seconds / span * W);
+    const next = an.act[i + 1];
+    const color = an.colorOf(a.task);
+    // 2px surface gap where two different tasks touch
+    if (next && Math.abs(next.s - a.e) < 90 && an.colorOf(next.task) !== color && w > 4) w -= 2;
+    const tip = `<b>${esc(a.task)}</b>\n${clock(a.s)}–${clock(a.e)} · ${dur(a.seconds)}\n${a.away ? 'Away from PC' : esc(appName(a.app)) + (a.title ? ': ' + esc(a.title) : '')}`;
+    g += `<rect x="${sx.toFixed(1)}" y="${barY}" width="${w.toFixed(1)}" height="${barH}" style="fill:${color}" data-tip="${esc(tip)}"/>`;
+    if (a.away) g += `<rect x="${sx.toFixed(1)}" y="${barY}" width="${w.toFixed(1)}" height="${barH}" fill="url(#hatch)" data-tip="${esc(tip)}"/>`;
+  });
+  el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Timeline of the day from ${pad(h0)}:00 to ${pad(h1 % 24)}:00">${g}</svg>`;
+}
+
+function appBars(an) {
+  if (!an.apps.length) return '<p class="empty">No apps recorded.</p>';
+  const list = an.apps.slice(0, 8), max = list[0].sec;
+  return list.map(a => `<div class="hrow" data-tip="${esc(`<b>${esc(a.name)}</b>\n${dur(a.sec)}`)}">
+      <div class="name">${esc(a.name)}</div>
+      <div class="track"><div class="fill" style="width:${(a.sec / max * 100).toFixed(1)}%"></div></div>
+      <div class="num">${dur(a.sec)}</div></div>`).join('');
+}
+
+function checkinList(an) {
+  if (!an.checkins.length) return '<p class="empty">No check-ins on this day.</p>';
+  return `<ul class="checkins">${an.checkins.map(c => {
+    let note = '';
+    if (c.note) note = c.noteFor && c.noteFor !== c.task
+      ? `<div class="n">Note on “${esc(c.noteFor)}”: ${esc(c.note)}</div>` : `<div class="n">${esc(c.note)}</div>`;
+    const sw = `<span class="sw" style="background:${an.colorOf(c.task || NO_TASK)}"></span>`;
+    return `<li><time>${esc(c.time.slice(0, 5))}</time><div><div class="taskname">${sw}<span class="t">${esc(c.task || NO_TASK)}</span></div>${note}</div></li>`;
+  }).join('')}</ul>`;
+}
+
+function windowTable(an) {
+  const list = an.windows.slice(0, 20);
+  if (!list.length) return '<p class="empty">No windows recorded.</p>';
+  return `<table><thead><tr><th style="width:140px">App</th><th>Window</th><th class="num">Time</th></tr></thead><tbody>
+    ${list.map(w => `<tr data-tip="${esc(`<b>${esc(w.app)}</b>\n${esc(w.title)}\n${dur(w.sec)}`)}"><td>${esc(w.app)}</td><td class="title-cell">${esc(w.title)}</td><td class="num">${dur(w.sec)}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+// ---------------------------------------------------------------- last 7 days (column chart)
+async function renderWeek(key) {
+  const el = $('#week');
+  if (!el) return;
+  const keys = []; for (let i = 6; i >= 0; i--) keys.push(addDays(key, -i));
+  const data = await Promise.all(keys.map(k => getDay(k).catch(() => null)));
+  const vals = data.map(d => d ? d.work : 0);
+  const maxH = Math.max(8, Math.ceil(Math.max(...vals) / 3600 / 2) * 2);
+  const W = Math.max(el.clientWidth, 280), H = 180, L = 30, B = 26, T = 18;
+  const ph = H - B - T, band = (W - L) / 7, bw = Math.min(24, band * 0.5);
+  const y = sec => T + ph - (sec / 3600 / maxH) * ph;
+  let g = '';
+  for (let h = 0; h <= maxH; h += 2) {
+    const yy = y(h * 3600);
+    g += `<line x1="${L}" x2="${W}" y1="${yy}" y2="${yy}" style="stroke:${h ? 'var(--grid)' : 'var(--axis)'}" stroke-width="1"/>`;
+    g += `<text x="${L - 6}" y="${yy + 4}" text-anchor="end">${h}h</text>`;
+  }
+  keys.forEach((k, i) => {
+    const cx = L + band * i + band / 2, v = vals[i], top = y(v), base = y(0), x0 = cx - bw / 2;
+    const sel = k === key;
+    const d = dateOf(k);
+    const label = d.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + d.getDate();
+    if (v > 0) {
+      const r = Math.min(4, base - top);
+      g += `<path d="M${x0},${base} V${top + r} Q${x0},${top} ${x0 + r},${top} H${x0 + bw - r} Q${x0 + bw},${top} ${x0 + bw},${top + r} V${base} Z" style="fill:${sel ? 'var(--accent)' : 'var(--accent-soft)'}"/>`;
+    }
+    if (sel && v > 0) g += `<text x="${cx}" y="${top - 5}" text-anchor="middle" style="fill:var(--ink);font-weight:600">${dur(v)}</text>`;
+    g += `<text x="${cx}" y="${H - 8}" text-anchor="middle" style="${sel ? 'fill:var(--ink);font-weight:600' : ''}">${esc(label)}</text>`;
+    const tip = `<b>${esc(d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }))}</b>\n${v ? dur(v) + ' worked' : 'Nothing recorded'}`;
+    g += `<rect x="${L + band * i}" y="${T}" width="${band}" height="${ph + B}" fill="transparent" style="cursor:pointer" data-key="${k}" data-tip="${esc(tip)}"/>`;
+  });
+  el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Work time over the last 7 days">${g}</svg>`;
+}
+
+// ---------------------------------------------------------------- copy timesheet
+async function copyTimesheet() {
+  const an = await getDay(state.key);
+  if (!an) return;
+  const lines = [`Timesheet ${state.key}`];
+  for (const t of an.tasks) if (!t.isBreak) lines.push(`${t.name}\t${quarter(t.sec)} h`);
+  lines.push(`Total\t${quarter(an.work)} h`);
+  try { await navigator.clipboard.writeText(lines.join('\n')); toast('Timesheet copied'); }
+  catch { toast('Could not copy - select the table and copy it instead'); }
+}
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+// ---------------------------------------------------------------- navigation
+async function select(key, opts = {}) {
+  if (key > todayKey()) return;
+  state.key = key;
+  if (location.hash !== '#' + key) history.replaceState(null, '', '#' + key);
+  const d = dateOf(key);
+  if (!state.month || state.month.getFullYear() !== d.getFullYear() || state.month.getMonth() !== d.getMonth())
+    state.month = new Date(d.getFullYear(), d.getMonth(), 1);
+  await Promise.all([renderDay(opts.fresh), renderCalendar()]);
+}
+async function refresh() {
+  try {
+    await loadDayList();
+    $('#banner').style.display = 'none';
+    const tk = todayKey();
+    cache.delete(tk);
+    if (state.key === tk) await select(tk, { fresh: true }); else await renderCalendar();
+  } catch { $('#banner').style.display = 'block'; }
+}
+
+document.addEventListener('click', e => {
+  const k = e.target.closest('[data-key]');
+  if (k && !k.disabled) select(k.dataset.key);
+});
+$('#prevMonth').onclick = () => { state.month = new Date(state.month.getFullYear(), state.month.getMonth() - 1, 1); renderCalendar(); };
+$('#nextMonth').onclick = () => { state.month = new Date(state.month.getFullYear(), state.month.getMonth() + 1, 1); renderCalendar(); };
+$('#todayBtn').onclick = () => select(todayKey());
+$('#prevDay').onclick = () => select(addDays(state.key, -1));
+$('#nextDay').onclick = () => select(addDays(state.key, 1));
+$('#copyBtn').onclick = copyTimesheet;
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input, textarea')) return;
+  if (e.key === 'ArrowLeft') select(addDays(state.key, -1));
+  if (e.key === 'ArrowRight') select(addDays(state.key, 1));
+});
+window.addEventListener('hashchange', () => { const k = location.hash.slice(1); if (/^\d{4}-\d{2}-\d{2}$/.test(k) && k !== state.key) select(k); });
+let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => renderDay(false), 150); });
+
+// tooltip
+const tip = $('#tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.innerHTML = t.dataset.tip;
+  tip.style.display = 'block';
+  const r = tip.getBoundingClientRect();
+  let x = e.clientX + 14, y = e.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = e.clientY - r.height - 14;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+});
+document.addEventListener('mouseleave', () => tip.style.display = 'none');
+
+(async () => {
+  const h = location.hash.slice(1);
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(h) ? h : todayKey();
+  try { await loadDayList(); } catch { $('#banner').style.display = 'block'; }
+  await select(start);
+  setInterval(refresh, 60000);
+})();
+</script>
+</body>
+</html>

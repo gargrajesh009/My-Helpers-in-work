@@ -3,6 +3,8 @@
     "IdleAfterMinutes":  5,
     "AskAboutAwayAfterMinutes":  20,
     "DayEndTime":  "18:00",
+    "OpenDashboardAtDayEnd":  true,
+    "DashboardPort":  8765,
     "SampleEverySeconds":  60,
     "DataFolder":  "data"
 }
