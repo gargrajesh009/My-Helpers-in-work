@@ -5,6 +5,13 @@
     "DayEndTime":  "18:00",
     "OpenDashboardAtDayEnd":  true,
     "DashboardPort":  8765,
+    "FocusMinutes":  [
+                         25,
+                         45,
+                         60,
+                         90
+                     ],
+    "CheckInExpanded":  false,
     "SampleEverySeconds":  60,
     "DataFolder":  "data"
 }

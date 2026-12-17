@@ -3,6 +3,7 @@
 
     * Asks what you are working on (morning, every few hours, after you come back from being away).
     * Quietly records which app/window is in front once a minute (skips idle time).
+    * Focus timer: pick 25/45/60/90 minutes; check-ins wait until it ends.
     * Saves each day as a JSON file:  data\yyyy-MM-dd.json
     * Serves a dashboard on this PC only:  http://localhost:8765/
 
@@ -12,7 +13,8 @@
 #>
 param(
     [string]$PrintSummary,
-    [string]$DataFolder
+    [string]$DataFolder,
+    [switch]$Quiet          # used at start-up: exit silently if the bot is already running
 )
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -24,6 +26,8 @@ $script:ConfigPath   = Join-Path $PSScriptRoot 'config.json'
 $script:BreakPattern = '^(break|lunch|personal|away)\b'
 $script:Day          = $null
 $script:Dirty        = $false
+$script:Mid          = [string][char]0x00B7   # middle dot
+$script:EnDash       = [string][char]0x2013
 
 # ====================================================================== config
 
@@ -35,6 +39,8 @@ function Import-BotConfig {
         DayEndTime               = '18:00'
         OpenDashboardAtDayEnd    = $true
         DashboardPort            = 8765
+        FocusMinutes             = @(25, 45, 60, 90)
+        CheckInExpanded          = $false
         SampleEverySeconds       = 60
         DataFolder               = 'data'
     }
@@ -56,9 +62,17 @@ function Import-BotConfig {
     $dayEnd = [TimeSpan]::FromHours(18)
     try { $dayEnd = [TimeSpan]::Parse([string]$cfg.DayEndTime, $script:Inv) } catch { }
 
-    $script:Cfg     = $cfg
-    $script:DataDir = $dir
-    $script:DayEnd  = $dayEnd
+    $focus = @(@($cfg.FocusMinutes) | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 -and $_ -le 480 })
+    if (-not $focus.Count) { $focus = @(25, 45, 60, 90) }
+
+    $script:Cfg          = $cfg
+    $script:DataDir      = $dir
+    $script:DayEnd       = $dayEnd
+    $script:FocusChoices = $focus
+}
+
+function Save-BotConfig {
+    try { $script:Cfg | ConvertTo-Json | Set-Content -Path $script:ConfigPath -Encoding UTF8 } catch { Write-BotLog "could not save settings: $($_.Exception.Message)" }
 }
 
 function Write-BotLog([string]$Message) {
@@ -77,14 +91,16 @@ function Read-DayData([string]$Key, [switch]$ForWrite) {
     $day = [pscustomobject]@{
         date     = $Key
         checkins = New-Object System.Collections.ArrayList
+        focus    = New-Object System.Collections.ArrayList
         activity = New-Object System.Collections.ArrayList
     }
     $path = Get-DayPath $Key
     if (Test-Path $path) {
         try {
             $o = [IO.File]::ReadAllText($path, $script:Utf8) | ConvertFrom-Json
-            foreach ($c in @($o.checkins)) { if ($c) { [void]$day.checkins.Add($c) } }
-            foreach ($a in @($o.activity)) { if ($a) { [void]$day.activity.Add($a) } }
+            foreach ($name in 'checkins', 'focus', 'activity') {
+                foreach ($x in @($o.$name)) { if ($x) { [void]$day.$name.Add($x) } }
+            }
         } catch {
             Write-BotLog "could not read $path : $($_.Exception.Message)"
             if ($ForWrite) {
@@ -100,7 +116,8 @@ function ConvertTo-DayJson($Day) {
     # one entry per line, so the file stays readable and diff-friendly
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append('{"date":"' + $Day.date + '",')
-    foreach ($name in 'checkins', 'activity') {
+    $names = 'checkins', 'focus', 'activity'
+    foreach ($name in $names) {
         [void]$sb.Append("`n`"$name`":[")
         $first = $true
         foreach ($item in $Day.$name) {
@@ -108,7 +125,7 @@ function ConvertTo-DayJson($Day) {
             [void]$sb.Append((ConvertTo-Json -InputObject $item -Compress))
             $first = $false
         }
-        [void]$sb.Append($(if ($name -eq 'checkins') { "`n]," } else { "`n]" }))
+        [void]$sb.Append($(if ($name -ne $names[-1]) { "`n]," } else { "`n]" }))
     }
     [void]$sb.Append("`n}`n")
     $sb.ToString()
@@ -170,6 +187,14 @@ function Add-CheckInEntry([datetime]$Time, [string]$Task, [string]$PreviousTask,
     [void](Get-Today).checkins.Add([pscustomobject][ordered]@{
         time = $Time.ToString('HH:mm:ss', $script:Inv); task = $Task
         previousTask = $PreviousTask; note = $Note; noteFor = $(if ($Note) { $Task } else { '' }) })
+    $script:Dirty = $true
+    Save-Today
+}
+
+function Add-FocusEntry([datetime]$Start, [int]$PlannedMinutes, [int]$Seconds, [string]$Task, [bool]$Completed) {
+    [void](Get-Today).focus.Add([pscustomobject][ordered]@{
+        start = $Start.ToString('HH:mm:ss', $script:Inv); plannedMinutes = $PlannedMinutes
+        seconds = $Seconds; task = $Task; completed = $Completed })
     $script:Dirty = $true
     Save-Today
 }
@@ -284,6 +309,10 @@ function Get-DaySummary([datetime]$Date) {
     if ($act.Count) { $out.Add(('Day span   : {0} - {1:hh\:mm}' -f $act[0].start.Substring(0, 5), $lastEnd)) }
     $out.Add(('Work time  : {0}  ({1})' -f (Format-Dur $work), (Format-Hours $work)))
     if ($total -ne $work) { $out.Add(('Breaks     : {0}' -f (Format-Dur ($total - $work)))) }
+    if ($day.focus.Count) {
+        $fs = 0; foreach ($f in $day.focus) { $fs += [int]$f.seconds }
+        $out.Add(('Focus      : {0} in {1} session(s)' -f (Format-Dur $fs), $day.focus.Count))
+    }
 
     $pad = ' ' * 22
     $out.Add('')
@@ -311,7 +340,274 @@ function Get-DaySummary([datetime]$Date) {
     return ($out -join "`r`n")
 }
 
-# ---------------------------------------------------------------------- console mode
+# ====================================================================== modern UI (WPF)
+
+function Get-Theme($ForceLight = $null) {
+    $light = $true
+    try { $light = [int](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction Stop).AppsUseLightTheme -ne 0 } catch { }
+    if ($null -ne $ForceLight) { $light = [bool]$ForceLight }
+    $accent = if ($light) { '#0067C0' } else { '#4CC2FF' }
+    try {
+        # Windows accent colour, stored as 0xAABBGGRR
+        $b = [BitConverter]::GetBytes([int64](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -ErrorAction Stop).AccentColor)
+        $accent = '#{0:X2}{1:X2}{2:X2}' -f $b[0], $b[1], $b[2]
+    } catch { }
+    $r = [Convert]::ToInt32($accent.Substring(1, 2), 16); $g = [Convert]::ToInt32($accent.Substring(3, 2), 16); $bl = [Convert]::ToInt32($accent.Substring(5, 2), 16)
+    $onAccent = if ((0.299 * $r + 0.587 * $g + 0.114 * $bl) / 255 -gt 0.6) { '#000000' } else { '#FFFFFF' }
+    $hex = $accent.Substring(1)
+    if ($light) {
+        @{ Card = '#FAFAFA'; CardBorder = '#1A000000'; Text = '#1A1A1A'; Text2 = '#616161'; InputBg = '#FFFFFF'; InputBorder = '#D4D4D4'
+           ChipBg = '#FFFFFF'; Hover = '#0D000000'; Track = '#E3E3E3'; Accent = $accent; OnAccent = $onAccent; AccentSoft = "#1F$hex"; Shadow = '0.22' }
+    } else {
+        @{ Card = '#2B2B2B'; CardBorder = '#26FFFFFF'; Text = '#F3F3F3'; Text2 = '#ADADAD'; InputBg = '#1F1F1F'; InputBorder = '#3D3D3D'
+           ChipBg = '#363636'; Hover = '#14FFFFFF'; Track = '#404040'; Accent = $accent; OnAccent = $onAccent; AccentSoft = "#33$hex"; Shadow = '0.5' }
+    }
+}
+
+function Get-StyleXaml {
+@'
+<Window.Resources>
+  <Style x:Key="Label" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Foreground" Value="{{Text2}}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+  <Style x:Key="Hint" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="{{Text2}}"/>
+    <Setter Property="Margin" Value="12,8,12,0"/><Setter Property="IsHitTestVisible" Value="False"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="VerticalAlignment" Value="Top"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+  </Style>
+  <Style x:Key="Input" TargetType="TextBox">
+    <Setter Property="Background" Value="{{InputBg}}"/><Setter Property="Foreground" Value="{{Text}}"/>
+    <Setter Property="BorderBrush" Value="{{InputBorder}}"/><Setter Property="CaretBrush" Value="{{Text}}"/>
+    <Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="9,7"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="TextBox">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
+          <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Stretch"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsKeyboardFocused" Value="True">
+            <Setter TargetName="b" Property="BorderBrush" Value="{{Accent}}"/>
+            <Setter TargetName="b" Property="BorderThickness" Value="1,1,1,2"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Btn" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="13"/>
+    <Setter Property="Padding" Value="14,6"/><Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Foreground" Value="{{Text}}"/><Setter Property="Background" Value="{{ChipBg}}"/>
+    <Setter Property="BorderBrush" Value="{{InputBorder}}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="Button">
+        <Grid>
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6"/>
+          <Border x:Name="hover" Background="{{Hover}}" CornerRadius="6" Opacity="0"/>
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hover" Property="Opacity" Value="1"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.75"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Btn}">
+    <Setter Property="Background" Value="{{Accent}}"/><Setter Property="BorderBrush" Value="{{Accent}}"/>
+    <Setter Property="Foreground" Value="{{OnAccent}}"/><Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+  <Style x:Key="Chip" TargetType="Button" BasedOn="{StaticResource Btn}">
+    <Setter Property="FontSize" Value="12"/><Setter Property="Padding" Value="11,3"/>
+    <Setter Property="MinHeight" Value="28"/><Setter Property="Margin" Value="0,0,6,6"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="Button">
+        <Grid>
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="14"/>
+          <Border x:Name="hover" Background="{{Hover}}" CornerRadius="14" Opacity="0"/>
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hover" Property="Opacity" Value="1"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Ghost" TargetType="Button" BasedOn="{StaticResource Btn}">
+    <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{{Text2}}"/><Setter Property="Padding" Value="0"/>
+    <Setter Property="Width" Value="30"/><Setter Property="MinHeight" Value="30"/><Setter Property="FontSize" Value="11"/>
+  </Style>
+</Window.Resources>
+'@
+}
+
+function Get-WindowXaml([string]$Width, [string]$Body) {
+    $head = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
+        Topmost="True" ShowInTaskbar="False" ShowActivated="False" SizeToContent="Height" Width="{{Width}}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+'@
+    $card = @'
+  <Border x:Name="Card" Margin="16" CornerRadius="10" Background="{{Card}}" BorderBrush="{{CardBorder}}" BorderThickness="1">
+    <Border.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="6" Direction="270" Opacity="{{Shadow}}"/></Border.Effect>
+'@
+    $head.Replace('{{Width}}', $Width) + (Get-StyleXaml) + $card + $Body + "`n  </Border>`n</Window>"
+}
+
+function Get-CheckInXaml {
+    Get-WindowXaml '440' @'
+    <StackPanel Margin="18,14,18,18">
+      <Grid x:Name="Header" Background="Transparent">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid Width="30" Height="30" VerticalAlignment="Center">
+          <Ellipse Fill="{{Accent}}"/>
+          <Path Data="M15,15 L15,8.5 M15,15 L19.8,17.2" Stroke="{{OnAccent}}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        </Grid>
+        <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+          <TextBlock x:Name="Title" FontSize="14" FontWeight="SemiBold" Foreground="{{Text}}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="Subtitle" FontSize="11" Foreground="{{Text2}}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <Button x:Name="ExpandBtn" Grid.Column="2" Style="{StaticResource Ghost}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Top"/>
+        <Button x:Name="CloseBtn" Grid.Column="3" Style="{StaticResource Ghost}" Content="&#x2715;" ToolTip="Snooze 15 minutes" VerticalAlignment="Top"/>
+      </Grid>
+
+      <Border x:Name="AwayPanel" Visibility="Collapsed" Margin="0,16,0,0" CornerRadius="8" Background="{{AccentSoft}}" Padding="12,10">
+        <StackPanel>
+          <TextBlock x:Name="AwayText" TextWrapping="Wrap" Foreground="{{Text}}" FontSize="13"/>
+          <Grid Margin="0,8,0,0">
+            <TextBox x:Name="AwayBox" Style="{StaticResource Input}"/>
+            <TextBlock x:Name="AwayHint" Style="{StaticResource Hint}" Text="e.g. Sprint planning, or empty for a break"/>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <TextBlock Text="What are you working on?" Style="{StaticResource Label}" Margin="0,14,0,6"/>
+      <Grid>
+        <TextBox x:Name="TaskBox" Style="{StaticResource Input}"/>
+        <TextBlock x:Name="TaskHint" Style="{StaticResource Hint}" Text="Type a task"/>
+      </Grid>
+
+      <!-- shown only in the expanded view -->
+      <StackPanel x:Name="Extra">
+        <WrapPanel x:Name="Recent" Margin="0,8,0,0"/>
+        <TextBlock x:Name="NoteLabel" Style="{StaticResource Label}" Margin="0,8,0,6"/>
+        <TextBox x:Name="NoteBox" Style="{StaticResource Input}" Height="60" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+        <StackPanel x:Name="FocusRow">
+          <TextBlock Text="Start a focus timer?" Style="{StaticResource Label}" Margin="0,14,0,6"/>
+          <WrapPanel x:Name="FocusChips"/>
+        </StackPanel>
+      </StackPanel>
+
+      <Grid Margin="0,14,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="KeyHint" Text="Enter to save  &#xB7;  Esc to snooze" FontSize="11" Foreground="{{Text2}}" VerticalAlignment="Center"/>
+        <Button x:Name="SnoozeBtn" Grid.Column="1" Content="Snooze 15 min" Style="{StaticResource Btn}" Margin="0,0,8,0"/>
+        <Button x:Name="SaveBtn" Grid.Column="2" Content="Save" Style="{StaticResource Primary}" MinWidth="84" IsDefault="True"/>
+      </Grid>
+    </StackPanel>
+'@
+}
+
+function Get-FocusXaml {
+    Get-WindowXaml '372' @'
+    <StackPanel Margin="18,14,18,18">
+      <Grid x:Name="Header" Background="Transparent">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{{Accent}}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="Mode" FontSize="11" FontWeight="Bold" Foreground="{{Text2}}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <Button x:Name="HideBtn" Grid.Column="1" Style="{StaticResource Ghost}" Content="&#x2013;" FontSize="14" ToolTip="Hide (the timer keeps running; open it again from the tray menu)"/>
+      </Grid>
+      <TextBlock x:Name="Task" FontSize="13" Foreground="{{Text2}}" TextTrimming="CharacterEllipsis" Margin="0,6,0,0"/>
+      <TextBlock x:Name="Time" FontSize="46" FontWeight="SemiBold" Foreground="{{Text}}" Margin="0,0,0,8" Typography.NumeralAlignment="Tabular"/>
+      <Grid x:Name="Track" Height="6">
+        <Grid.ColumnDefinitions><ColumnDefinition x:Name="ColDone" Width="0*"/><ColumnDefinition x:Name="ColLeft" Width="1*"/></Grid.ColumnDefinitions>
+        <Border Grid.ColumnSpan="2" CornerRadius="3" Background="{{Track}}"/>
+        <Border x:Name="Fill" CornerRadius="3" Background="{{Accent}}"/>
+      </Grid>
+      <Border x:Name="Reminder" Margin="0,14,0,0" CornerRadius="8" Background="{{AccentSoft}}" Padding="12,8,4,8">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="ReminderText" TextWrapping="Wrap" FontSize="12" Foreground="{{Text}}" VerticalAlignment="Center"/>
+          <Button x:Name="ReminderClose" Grid.Column="1" Style="{StaticResource Ghost}" Content="&#x2715;" FontSize="9" Width="24" MinHeight="24" VerticalAlignment="Top"/>
+        </Grid>
+      </Border>
+      <StackPanel x:Name="RunButtons" Orientation="Horizontal" Margin="0,14,0,0">
+        <Button x:Name="PauseBtn" Content="Pause" Style="{StaticResource Btn}" Margin="0,0,8,0" MinWidth="80"/>
+        <Button x:Name="PlusBtn" Content="+5 min" Style="{StaticResource Btn}" Margin="0,0,8,0"/>
+        <Button x:Name="StopBtn" Content="Stop" Style="{StaticResource Btn}"/>
+      </StackPanel>
+      <StackPanel x:Name="DoneButtons" Orientation="Horizontal" Margin="0,14,0,0" Visibility="Collapsed">
+        <Button x:Name="BreakBtn" Content="5 min break" Style="{StaticResource Btn}" Padding="12,6" Margin="0,0,8,0"/>
+        <Button x:Name="AgainBtn" Content="Focus again" Style="{StaticResource Primary}" Padding="12,6" Margin="0,0,8,0"/>
+        <Button x:Name="CloseBtn" Content="Close" Style="{StaticResource Btn}" Padding="12,6"/>
+      </StackPanel>
+    </StackPanel>
+'@
+}
+
+function New-WpfWindow([string]$Xaml, [string[]]$Names) {
+    if (-not $script:Theme) { $script:Theme = Get-Theme }
+    foreach ($k in $script:Theme.Keys) { $Xaml = $Xaml.Replace('{{' + $k + '}}', $script:Theme[$k]) }
+    $win = [Windows.Markup.XamlReader]::Parse($Xaml)
+    try { [System.Windows.Forms.Integration.ElementHost]::EnableModelessKeyboardInterop($win) } catch { }
+    $ui = @{ Win = $win }
+    foreach ($n in $Names) { $ui[$n] = $win.FindName($n) }
+    return $ui
+}
+
+function New-Brush([string]$Hex) { (New-Object Windows.Media.BrushConverter).ConvertFromString($Hex) }
+
+function New-Chip($Ui, [string]$Text, $Tag) {
+    $b = New-Object Windows.Controls.Button
+    $b.Style = $Ui.Win.Resources['Chip']
+    $tb = New-Object Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.MaxWidth = 180
+    $tb.TextTrimming = 'CharacterEllipsis'
+    $b.Content = $tb
+    $b.Tag = $Tag
+    $b.ToolTip = $Text
+    return $b
+}
+
+function Set-ChipSelected($Chip, [bool]$On) {
+    $t = $script:Theme
+    if ($On) {
+        $Chip.Background = New-Brush $t.AccentSoft
+        $Chip.BorderBrush = New-Brush $t.Accent
+        $Chip.FontWeight = 'SemiBold'
+    } else {
+        $Chip.Background = New-Brush $t.ChipBg
+        $Chip.BorderBrush = New-Brush $t.InputBorder
+        $Chip.FontWeight = 'Normal'
+    }
+}
+
+function Set-CornerPosition($Win, [double]$Lift) {
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    $Win.Left = $wa.Right - $Win.ActualWidth
+    $Win.Top  = $wa.Bottom - $Win.ActualHeight - $Lift
+}
+
+function Update-WindowPositions {
+    # Focus timer sits in the bottom-right corner; the check-in card stacks above it.
+    $lift = 0
+    $fw = $script:FW
+    if ($fw -and $fw.Win.IsVisible -and -not $fw.Moved) {
+        Set-CornerPosition $fw.Win 0
+        $lift = $fw.Win.ActualHeight - 24
+    }
+    $ci = $script:CI
+    if ($ci -and $ci.Win.IsVisible -and -not $ci.Moved) { Set-CornerPosition $ci.Win $lift }
+}
+
+# ====================================================================== console mode
+
 Import-BotConfig
 if ($PrintSummary) {
     switch ($PrintSummary.ToLower()) {
@@ -328,12 +624,18 @@ if ($PrintSummary) {
 $created = $false
 $script:Mutex = New-Object System.Threading.Mutex($true, 'Local\WorkLogBot_SingleInstance', [ref]$created)
 if (-not $created) {
+    if ($Quiet) { return }
     [void][Windows.Forms.MessageBox]::Show('Work Log Bot is already running - look for the clock icon in the tray.', 'Work Log Bot')
     return
 }
 
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName WindowsFormsIntegration
+
 if (-not ('WorkLogServer' -as [type])) {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+    Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.Net;
@@ -341,7 +643,6 @@ using System.Text;
 using System.Threading;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 
 public static class WorkLogNative {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -365,14 +666,6 @@ public static class WorkLogNative {
         uint pid;
         GetWindowThreadProcessId(GetForegroundWindow(), out pid);
         return pid;
-    }
-}
-
-// A top-most window that appears without stealing keyboard focus from what you are typing in.
-public class QuietForm : Form {
-    protected override bool ShowWithoutActivation { get { return true; } }
-    protected override CreateParams CreateParams {
-        get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x00000008; return cp; } // WS_EX_TOPMOST
     }
 }
 
@@ -469,20 +762,6 @@ function New-ClockIcon([Drawing.Color]$Color) {
     [Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
 
-function Add-Ctl($Form, $Ctl, [int]$X, [int]$Y, [int]$W, [int]$H) {
-    $Ctl.Location = New-Object Drawing.Point($X, $Y)
-    $Ctl.Size = New-Object Drawing.Size($W, $H)
-    $Form.Controls.Add($Ctl)
-    return $Ctl
-}
-
-function New-Label([string]$Text) {
-    $l = New-Object Windows.Forms.Label
-    $l.Text = $Text
-    $l.AutoEllipsis = $true
-    return $l
-}
-
 function Get-ForegroundInfo {
     $title = [WorkLogNative]::ForegroundTitle()
     $procId = [WorkLogNative]::ForegroundPid()
@@ -491,11 +770,19 @@ function Get-ForegroundInfo {
     [pscustomobject]@{ Process = $name; Title = $title }
 }
 
+function Test-FocusRunning { [bool]($script:Focus -and -not $script:Focus.Finished) }
+
 function Update-TrayText {
     $t = if ($script:Paused) { 'Work Log (paused)' }
+         elseif (Test-FocusRunning) {
+             $m = [math]::Ceiling((Get-FocusRemaining) / 60)
+             $label = if ($script:Focus.Mode -eq 'break') { 'Break' } else { 'Focus' }
+             "$label $($script:Mid) $m min left" + $(if ($script:Focus.Task) { " $($script:Mid) " + $script:Focus.Task } else { '' })
+         }
          elseif ($script:CurrentTask) { 'Now: ' + $script:CurrentTask }
          else { 'Work Log - no task yet' }
-    $script:MiNow.Text = $t.Replace('&', '&&')
+    $now = if ($script:CurrentTask) { 'Now: ' + $script:CurrentTask } else { 'No task yet' }
+    $script:MiNow.Text = $now.Replace('&', '&&')
     if ($t.Length -gt 63) { $t = $t.Substring(0, 60) + '...' }
     $script:Tray.Text = $t
     $script:Tray.Icon = if ($script:Paused) { $script:IconPaused } else { $script:IconActive }
@@ -511,116 +798,297 @@ function Open-Dashboard([string]$Key) {
     Start-Process $url
 }
 
-# ---------------------------------------------------------------------- check-in popup
+# ---------------------------------------------------------------------- check-in card
 
-function Complete-CheckIn($State, [string]$Action) {
-    if ($State.Done) { return }
-    $State.Done = $true
+function Update-CheckInState {
+    $ci = $script:CI
+    if (-not $ci) { return }
+    $t = $ci.TaskBox.Text.Trim()
+    $ci.TaskHint.Visibility = if ($ci.TaskBox.Text) { 'Collapsed' } else { 'Visible' }
+    $ci.AwayHint.Visibility = if ($ci.AwayBox.Text) { 'Collapsed' } else { 'Visible' }
+    # The notes label follows the task in the box: "progress on" for the same task, "notes on" for a new one.
+    $ci.NoteLabel.Text =
+        if (-not $t) { 'Notes (optional)' }
+        elseif ($t -eq $script:CurrentTask) { "Progress on '$t' since last check-in? (optional)" }
+        else { "Notes on '$t' (optional)" }
+    foreach ($c in $ci.Recent.Children) { Set-ChipSelected $c ($c.Tag -eq $t) }
+}
+
+function Set-CheckInExpanded([bool]$Expanded) {
+    # Compact view: just the task (and the away question). Expanded: recent tasks, notes, focus timer.
+    $ci = $script:CI
+    if (-not $ci) { return }
+    $ci.Extra.Visibility   = if ($Expanded) { 'Visible' } else { 'Collapsed' }
+    $ci.KeyHint.Visibility = if ($Expanded) { 'Visible' } else { 'Collapsed' }
+    $ci.TaskHint.Text      = if ($Expanded -and $ci.Recent.Children.Count) { 'Type a task, or pick a recent one below' } else { 'Type a task' }
+    $ci.Win.Width          = if ($Expanded) { 440 } else { 360 }
+    $ci.ExpandBtn.Content  = [string][char]$(if ($Expanded) { 0xE73F } else { 0xE740 })
+    $ci.ExpandBtn.ToolTip  = if ($Expanded) { 'Show less' } else { 'Show more: recent tasks, notes and focus timer' }
+}
+
+function Complete-CheckIn([string]$Action) {
+    $ci = $script:CI
+    if (-not $ci -or $ci.Done) { return }
+    $ci.Done = $true
     try {
         $now = Get-Date
-        if ($State.Away -and $State.Away.Text.Trim()) {
-            $label = $State.Away.Text.Trim()
-            Add-Activity $State.AwayFrom $State.AwaySeconds $label '' $label $true
+        $awayLabel = $ci.AwayBox.Text.Trim()
+        if ($ci.AwaySeconds -gt 0 -and $awayLabel) {
+            Add-Activity $ci.AwayFrom $ci.AwaySeconds $awayLabel '' $awayLabel $true
         }
         if ($Action -eq 'snooze') {
             $script:LastCheckIn = $now.AddMinutes(15 - [double]$script:Cfg.CheckInEveryMinutes)
             return
         }
-        $task = $State.Task.Text.Trim()
+        $task = $ci.TaskBox.Text.Trim()
         if (-not $task) { $task = $script:CurrentTask }
-        $note = $State.Note.Text.Trim() -replace '\s*\r?\n\s*', '; '
+        $note = $ci.NoteBox.Text.Trim() -replace '\s*\r?\n\s*', '; '
         Add-CheckInEntry $now $task $script:CurrentTask $note
         $script:CurrentTask = $task
         $script:LastCheckIn = $now
         Update-TrayText
+        if ($ci.FocusMinutes -gt 0) { Start-Focus $ci.FocusMinutes }
     } catch { Write-BotLog "check-in failed: $($_.Exception.Message)" }
 }
 
-function Update-NoteLabel($State) {
-    if (-not $State -or -not $State.NoteLabel) { return }
-    $t = $State.Task.Text.Trim()
-    $State.NoteLabel.Text =
-        if (-not $t) { 'Notes (optional)' }
-        elseif ($t -eq $script:CurrentTask) { "Progress on '$t' since last check-in? (optional)" }
-        else { "Notes on '$t' (optional)" }
+function Close-CheckIn([string]$Action) {
+    $ci = $script:CI
+    if (-not $ci) { return }
+    Complete-CheckIn $Action
+    $ci.Win.Close()
 }
 
 function Show-CheckIn {
     param([string]$Heading = 'Check-in', $AwayFrom = $null, [int]$AwaySeconds = 0)
 
-    $open = $script:CheckInForm
-    if ($open -and -not $open.IsDisposed) {
-        # A popup is already waiting. Replace it only if we now also need to ask about away time.
-        if ($AwaySeconds -le 0 -or $open.Tag.Away) { return }
-        $open.Tag.Done = $true
-        $open.Close()
+    $open = $script:CI
+    if ($open -and $open.Win.IsVisible) {
+        # A card is already waiting. Replace it only if we now also need to ask about away time.
+        if ($AwaySeconds -le 0 -or $open.AwaySeconds -gt 0) { return }
+        $open.Done = $true
+        $open.Win.Close()
     }
 
-    $f = New-Object QuietForm
-    $f.Text = "Work Log - $Heading"
-    $f.FormBorderStyle = 'FixedDialog'
-    $f.MaximizeBox = $false
-    $f.MinimizeBox = $false
-    $f.ShowInTaskbar = $false
-    $f.Font = New-Object Drawing.Font('Segoe UI', 9)
-    $f.Icon = $script:IconActive
-    $f.StartPosition = 'Manual'
-    $W = 380; $y = 12
-    $state = @{ Away = $null; AwayFrom = $AwayFrom; AwaySeconds = $AwaySeconds; Done = $false; Task = $null; Note = $null; NoteLabel = $null }
-    $f.Tag = $state
+    $ci = New-WpfWindow (Get-CheckInXaml) @('Header', 'Title', 'Subtitle', 'ExpandBtn', 'CloseBtn', 'AwayPanel', 'AwayText', 'AwayBox', 'AwayHint',
+        'TaskBox', 'TaskHint', 'Extra', 'Recent', 'NoteLabel', 'NoteBox', 'FocusRow', 'FocusChips', 'KeyHint', 'SnoozeBtn', 'SaveBtn')
+    $ci.AwayFrom = $AwayFrom; $ci.AwaySeconds = $AwaySeconds
+    $ci.Done = $false; $ci.Moved = $false; $ci.Focused = $false; $ci.FocusMinutes = 0
+    $script:CI = $ci
 
+    $ci.Title.Text = $Heading
+    $ci.Subtitle.Text = (Get-Date).ToString('dddd d MMMM') + "  $($script:Mid)  " + (Get-Date).ToString('HH:mm')
     if ($AwaySeconds -gt 0) {
-        $l = New-Label ('You were away {0} - {1} ({2}). What was it? (meeting, call, ...)  Leave empty if it was a break.' -f `
-                $AwayFrom.ToString('HH:mm'), (Get-Date).ToString('HH:mm'), (Format-Dur $AwaySeconds))
-        $l.AutoEllipsis = $false
-        [void](Add-Ctl $f $l 12 $y $W 36); $y += 38
-        $state.Away = Add-Ctl $f (New-Object Windows.Forms.TextBox) 12 $y $W 24; $y += 34
+        $ci.AwayPanel.Visibility = 'Visible'
+        $ci.AwayText.Text = 'Away {0}{1}{2} ({3}). What was it?' -f $AwayFrom.ToString('HH:mm'), $script:EnDash, (Get-Date).ToString('HH:mm'), (Format-Dur $AwaySeconds)
     }
 
-    [void](Add-Ctl $f (New-Label 'What are you working on now?') 12 $y $W 18); $y += 20
-    $cbo = New-Object Windows.Forms.ComboBox
-    $cbo.DropDownStyle = 'DropDown'
-    foreach ($t in @(Get-RecentTasks)) { if ($t) { [void]$cbo.Items.Add($t) } }
-    $cbo.AutoCompleteMode = 'SuggestAppend'
-    $cbo.AutoCompleteSource = 'ListItems'
-    $state.Task = Add-Ctl $f $cbo 12 $y $W 24
-    $y += 34
+    foreach ($t in @(Get-RecentTasks | Select-Object -First 6)) {
+        if (-not $t) { continue }
+        $chip = New-Chip $ci $t $t
+        $chip.add_Click({
+            $box = $script:CI.TaskBox
+            $box.Text = [string]$this.Tag
+            [void]$box.Focus()
+            $box.CaretIndex = $box.Text.Length
+        })
+        [void]$ci.Recent.Children.Add($chip)
+    }
+    if (-not $ci.Recent.Children.Count) { $ci.Recent.Visibility = 'Collapsed' }
 
-    # The notes label follows the task in the box: "progress on" when it is the same task,
-    # "notes on" when you switched to something new.
-    $state.NoteLabel = Add-Ctl $f (New-Label '') 12 $y $W 18; $y += 20
-    $note = New-Object Windows.Forms.TextBox
-    $note.Multiline = $true
-    $state.Note = Add-Ctl $f $note 12 $y $W 52; $y += 62
-    $cbo.add_TextChanged({ Update-NoteLabel $this.FindForm().Tag })
-    $cbo.Text = $script:CurrentTask
-    Update-NoteLabel $state
+    if (Test-FocusRunning) { $ci.FocusRow.Visibility = 'Collapsed' }
+    foreach ($m in @(0) + $script:FocusChoices) {
+        $chip = New-Chip $ci $(if ($m) { "$m min" } else { 'No timer' }) $m
+        $chip.add_Click({
+            $script:CI.FocusMinutes = [int]$this.Tag
+            foreach ($c in $script:CI.FocusChips.Children) { Set-ChipSelected $c ($c -eq $this) }
+        })
+        [void]$ci.FocusChips.Children.Add($chip)
+        Set-ChipSelected $chip ($m -eq 0)
+    }
 
-    $btnSave = New-Object Windows.Forms.Button
-    $btnSave.Text = 'Save'
-    [void](Add-Ctl $f $btnSave (12 + $W - 200) $y 90 28)
-    $btnSnooze = New-Object Windows.Forms.Button
-    $btnSnooze.Text = 'Snooze 15 min'
-    [void](Add-Ctl $f $btnSnooze (12 + $W - 105) $y 105 28)
-    $y += 40
-
-    $f.ClientSize = New-Object Drawing.Size(($W + 24), $y)
-    $f.AcceptButton = $btnSave
-    $f.CancelButton = $btnSnooze
-    $f.ActiveControl = if ($state.Away) { $state.Away } else { $cbo }
-
-    $btnSave.add_Click({ $frm = $this.FindForm(); Complete-CheckIn $frm.Tag 'save'; $frm.Close() })
-    $btnSnooze.add_Click({ $frm = $this.FindForm(); Complete-CheckIn $frm.Tag 'snooze'; $frm.Close() })
-    $f.add_FormClosed({
-        if (-not $this.Tag.Done) { Complete-CheckIn $this.Tag 'snooze' }
-        if ($script:CheckInForm -eq $this) { $script:CheckInForm = $null }
+    Set-CheckInExpanded ([bool]$script:Cfg.CheckInExpanded)
+    $ci.ExpandBtn.add_Click({
+        $script:Cfg.CheckInExpanded = -not [bool]$script:Cfg.CheckInExpanded
+        Set-CheckInExpanded $script:Cfg.CheckInExpanded
+        Save-BotConfig                                    # remember the choice for next time
     })
 
-    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $f.Location = New-Object Drawing.Point(($wa.Right - $f.Width - 12), ($wa.Bottom - $f.Height - 12))
-    $script:CheckInForm = $f
-    $f.Show()
+    $ci.TaskBox.Text = $script:CurrentTask
+    $ci.TaskBox.add_TextChanged({ Update-CheckInState })
+    $ci.AwayBox.add_TextChanged({ Update-CheckInState })
+    Update-CheckInState
+
+    $ci.SaveBtn.add_Click({ Close-CheckIn 'save' })
+    $ci.SnoozeBtn.add_Click({ Close-CheckIn 'snooze' })
+    $ci.CloseBtn.add_Click({ Close-CheckIn 'snooze' })
+    $ci.Win.add_KeyDown({ if ($_.Key -eq 'Escape') { Close-CheckIn 'snooze' } })
+    $ci.Header.add_MouseLeftButtonDown({ try { $script:CI.Moved = $true; $script:CI.Win.DragMove() } catch { } })
+    $ci.Win.add_Activated({
+        $c = $script:CI
+        if ($c -and -not $c.Focused) {
+            $c.Focused = $true
+            $box = if ($c.AwaySeconds -gt 0) { $c.AwayBox } else { $c.TaskBox }
+            [void]$box.Focus()
+            $box.SelectAll()
+        }
+    })
+    $ci.Win.add_SizeChanged({ Update-WindowPositions })
+    $ci.Win.add_Closed({
+        $c = $script:CI
+        if ($c -and $c.Win -eq $this) {
+            if (-not $c.Done) { Complete-CheckIn 'snooze' }
+            $script:CI = $null
+        }
+    })
+
+    $ci.Win.Show()
+    Update-WindowPositions
     [System.Media.SystemSounds]::Asterisk.Play()
+}
+
+# ---------------------------------------------------------------------- focus timer
+
+function Get-FocusRemaining {
+    $f = $script:Focus
+    if (-not $f) { return 0 }
+    $ref = if ($f.PausedAt) { $f.PausedAt } else { Get-Date }
+    return ($f.EndAt - $ref).TotalSeconds
+}
+
+function Get-FocusWidget {
+    if ($script:FW) { return $script:FW }
+    $fw = New-WpfWindow (Get-FocusXaml) @('Header', 'Dot', 'Mode', 'HideBtn', 'Task', 'Time', 'Track', 'Fill', 'ColDone', 'ColLeft', 'Reminder', 'ReminderText',
+        'ReminderClose', 'RunButtons', 'DoneButtons', 'PauseBtn', 'PlusBtn', 'StopBtn', 'BreakBtn', 'AgainBtn', 'CloseBtn')
+    $fw.Moved = $false
+    $script:FW = $fw
+
+    $fw.HideBtn.add_Click({ $script:FW.Win.Hide(); Update-WindowPositions })
+    $fw.ReminderClose.add_Click({ $script:FW.Reminder.Visibility = 'Collapsed' })
+    $fw.PauseBtn.add_Click({
+        $f = $script:Focus
+        if (-not $f) { return }
+        if ($f.PausedAt) { $f.EndAt = $f.EndAt + ((Get-Date) - $f.PausedAt); $f.PausedAt = $null }
+        else { $f.PausedAt = Get-Date }
+        Update-FocusWidget
+    })
+    $fw.PlusBtn.add_Click({
+        $f = $script:Focus
+        if ($f) { $f.EndAt = $f.EndAt.AddMinutes(5); $f.Planned += 5; Update-FocusWidget }
+    })
+    $fw.StopBtn.add_Click({ Stop-Focus })
+    $fw.BreakBtn.add_Click({ Start-Focus 5 'break' })
+    $fw.AgainBtn.add_Click({ Start-Focus $script:LastFocusMinutes })
+    $fw.CloseBtn.add_Click({ $script:Focus = $null; $script:FW.Win.Hide(); Update-TrayText; Update-WindowPositions })
+    $fw.Header.add_MouseLeftButtonDown({ try { $script:FW.Moved = $true; $script:FW.Win.DragMove() } catch { } })
+    $fw.Win.add_SizeChanged({ Update-WindowPositions })
+    # closing (Alt+F4) only hides it, so it can be shown again
+    $fw.Win.add_Closing({ $_.Cancel = $true; $this.Hide() })
+    return $fw
+}
+
+function Show-FocusWidget {
+    $fw = Get-FocusWidget
+    if (-not $fw.Win.IsVisible) { $fw.Win.Show() }
+    Update-FocusWidget
+    Update-WindowPositions
+}
+
+function Set-FocusProgress($Fw, [double]$Fraction) {
+    $Fraction = [math]::Max([double]0, [math]::Min([double]1, $Fraction))   # double literals: ints would round it to 0
+    $Fw.ColDone.Width = New-Object System.Windows.GridLength($Fraction, 'Star')
+    $Fw.ColLeft.Width = New-Object System.Windows.GridLength((1 - $Fraction), 'Star')
+}
+
+function Update-FocusWidget {
+    $f = $script:Focus
+    $fw = $script:FW
+    if (-not $f -or -not $fw) { return }
+    $isBreak = $f.Mode -eq 'break'
+    $t = $script:Theme
+    if ($f.Finished) {
+        $fw.Mode.Text = if ($isBreak) { 'BREAK OVER' } else { 'FOCUS COMPLETE' }
+        $fw.Dot.Fill = New-Brush $t.Accent
+        $fw.Time.Text = if ($isBreak) { 'Back to it' } else { 'Well done' }
+        $fw.Time.FontSize = 30
+        $fw.Task.Text = if ($isBreak) { "$($f.Planned) min break" } else { "$($f.Planned) min" + $(if ($f.Task) { ' on ' + $f.Task } else { '' }) }
+        Set-FocusProgress $fw 1
+        $fw.RunButtons.Visibility = 'Collapsed'
+        $fw.DoneButtons.Visibility = 'Visible'
+        $fw.BreakBtn.Visibility = if ($isBreak) { 'Collapsed' } else { 'Visible' }
+        $fw.AgainBtn.Content = "Focus $($script:LastFocusMinutes) min"
+        $fw.ReminderText.Text = if ($isBreak) { 'Ready for the next session?' } else { 'Remember to set your Teams status back to Available.' }
+        $fw.Reminder.Visibility = 'Visible'
+        return
+    }
+    $rem = [math]::Max(0, [math]::Ceiling((Get-FocusRemaining)))
+    $h = [math]::Floor($rem / 3600); $m = [math]::Floor(($rem % 3600) / 60); $s = $rem % 60
+    $fw.Time.Text = if ($h -gt 0) { '{0}:{1:00}:{2:00}' -f $h, $m, $s } else { '{0:00}:{1:00}' -f $m, $s }
+    $fw.Time.FontSize = 46
+    $total = [math]::Max(1, $f.Planned * 60)
+    Set-FocusProgress $fw (1 - $rem / $total)
+    $fw.Mode.Text = if ($f.PausedAt) { 'PAUSED' } elseif ($isBreak) { 'BREAK' } else { 'FOCUS' }
+    $fw.Dot.Fill = New-Brush $(if ($f.PausedAt) { $t.Text2 } else { $t.Accent })
+    $fw.Task.Text = if ($isBreak) { 'Step away from the screen for a bit' } elseif ($f.Task) { $f.Task } else { 'Focus session' }
+    $fw.PauseBtn.Content = if ($f.PausedAt) { 'Resume' } else { 'Pause' }
+    $fw.RunButtons.Visibility = 'Visible'
+    $fw.DoneButtons.Visibility = 'Collapsed'
+}
+
+function Save-FocusSession([bool]$Completed) {
+    $f = $script:Focus
+    if (-not $f -or $f.Mode -ne 'focus' -or $f.Saved) { return }
+    $f.Saved = $true
+    $elapsed = [int]([math]::Max(0, $f.Planned * 60 - [math]::Max(0, (Get-FocusRemaining))))
+    if ($elapsed -ge 60) {
+        try { Add-FocusEntry $f.Start $f.Planned $elapsed $f.Task $Completed } catch { Write-BotLog "focus save failed: $($_.Exception.Message)" }
+    }
+}
+
+function Start-Focus([int]$Minutes, [string]$Mode = 'focus') {
+    if ($Minutes -le 0) { return }
+    if (Test-FocusRunning) { Save-FocusSession $false }
+    $now = Get-Date
+    $script:Focus = @{ Mode = $Mode; Start = $now; EndAt = $now.AddMinutes($Minutes); Planned = $Minutes
+                       PausedAt = $null; Task = $script:CurrentTask; Finished = $false; Saved = $false }
+    if ($Mode -eq 'focus') { $script:LastFocusMinutes = $Minutes }
+    $fw = Get-FocusWidget
+    if ($Mode -eq 'focus') {
+        $fw.ReminderText.Text = 'Set your Teams status to Busy, and press Win+N to turn on Do not disturb.'
+        $fw.Reminder.Visibility = 'Visible'
+    } else {
+        $fw.Reminder.Visibility = 'Collapsed'
+    }
+    Show-FocusWidget
+    $script:FocusTimer.Start()
+    Update-TrayText
+}
+
+function Stop-Focus {
+    if (-not $script:Focus) { return }
+    if (-not $script:Focus.Finished) { Save-FocusSession $false }
+    $script:Focus = $null
+    $script:FocusTimer.Stop()
+    if ($script:FW) { $script:FW.Win.Hide() }
+    Update-TrayText
+    Update-WindowPositions
+}
+
+function Invoke-FocusTick {
+    try {
+        $f = $script:Focus
+        if (-not $f -or $f.Finished) { $script:FocusTimer.Stop(); return }
+        if (-not $f.PausedAt -and (Get-FocusRemaining) -le 0) {
+            Save-FocusSession $true
+            $f.Finished = $true
+            $script:FocusTimer.Stop()
+            Show-FocusWidget
+            [System.Media.SystemSounds]::Exclamation.Play()
+            Update-TrayText
+            return
+        }
+        if ($script:FW -and $script:FW.Win.IsVisible) { Update-FocusWidget }
+        if ((Get-Date).Second -eq 0) { Update-TrayText }
+    } catch { Write-BotLog "focus tick failed: $($_.Exception.Message)" }
 }
 
 # ---------------------------------------------------------------------- the clock tick
@@ -657,7 +1125,8 @@ function Invoke-Tick {
             Show-CheckIn 'Good morning' $awayFrom $awaySec
         } elseif ($awaySec -gt 0) {
             Show-CheckIn 'Welcome back' $awayFrom $awaySec
-        } elseif (($now - $script:LastCheckIn).TotalMinutes -ge [double]$script:Cfg.CheckInEveryMinutes) {
+        } elseif (-not (Test-FocusRunning) -and ($now - $script:LastCheckIn).TotalMinutes -ge [double]$script:Cfg.CheckInEveryMinutes) {
+            # scheduled check-ins wait until a focus session is over
             Show-CheckIn 'Check-in'
         }
 
@@ -674,14 +1143,18 @@ function Invoke-Tick {
 
 # ---------------------------------------------------------------------- start-up
 
-$script:CurrentTask     = ''
-$script:LastCheckIn     = Get-Date
-$script:LastPromptDay   = ''
-$script:SummaryShownDay = ''
-$script:IdleStart       = $null
-$script:Paused          = $false
-$script:CheckInForm     = $null
-$script:DashboardUrl    = $null
+$script:CurrentTask      = ''
+$script:LastCheckIn      = Get-Date
+$script:LastPromptDay    = ''
+$script:SummaryShownDay  = ''
+$script:IdleStart        = $null
+$script:Paused           = $false
+$script:CI               = $null
+$script:FW               = $null
+$script:Focus            = $null
+$script:LastFocusMinutes = $script:FocusChoices[0]
+$script:DashboardUrl     = $null
+$script:Theme            = Get-Theme
 
 Convert-LegacyCsv
 
@@ -711,6 +1184,18 @@ $script:MiNow.Enabled = $false
 [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
 $mi = $menu.Items.Add('Check in now...');      $mi.add_Click({ Show-CheckIn 'Check-in' })
 $mi.Font = New-Object Drawing.Font($mi.Font, [Drawing.FontStyle]::Bold)
+
+$script:MiFocus = New-Object Windows.Forms.ToolStripMenuItem 'Start focus timer'
+foreach ($m in $script:FocusChoices) {
+    $sub = $script:MiFocus.DropDownItems.Add("$m minutes")
+    $sub.Tag = $m
+    $sub.add_Click({ Start-Focus ([int]$this.Tag) })
+}
+[void]$menu.Items.Add($script:MiFocus)
+$script:MiFocusShow = $menu.Items.Add('Show focus timer'); $script:MiFocusShow.add_Click({ Show-FocusWidget })
+$script:MiFocusStop = $menu.Items.Add('Stop focus timer'); $script:MiFocusStop.add_Click({ Stop-Focus })
+
+[void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
 $mi = $menu.Items.Add('Open dashboard');       $mi.add_Click({ Open-Dashboard '' })
 $mi = $menu.Items.Add('Copy dashboard link');  $mi.add_Click({ if ($script:DashboardUrl) { [Windows.Forms.Clipboard]::SetText($script:DashboardUrl) } })
 if ($script:DashboardUrl) { $mi.ToolTipText = $script:DashboardUrl }
@@ -720,9 +1205,16 @@ $script:MiPause.CheckOnClick = $true
 $script:MiPause.add_Click({ $script:Paused = $script:MiPause.Checked; Update-TrayText })
 $mi = $menu.Items.Add('Open data folder');     $mi.add_Click({ Start-Process explorer.exe $script:DataDir })
 $mi = $menu.Items.Add('Edit settings...');     $mi.add_Click({ Start-Process notepad.exe $script:ConfigPath })
-$mi = $menu.Items.Add('Reload settings');      $mi.add_Click({ Import-BotConfig; $script:Timer.Interval = [int]$script:Cfg.SampleEverySeconds * 1000 })
+$mi = $menu.Items.Add('Reload settings');      $mi.add_Click({ Import-BotConfig; $script:Theme = Get-Theme; $script:Timer.Interval = [int]$script:Cfg.SampleEverySeconds * 1000 })
 [void]$menu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
 $mi = $menu.Items.Add('Exit');                 $mi.add_Click({ $script:Tray.Visible = $false; [Windows.Forms.Application]::Exit() })
+
+$menu.add_Opening({
+    $running = Test-FocusRunning
+    $script:MiFocus.Text = if ($running) { 'Restart focus timer' } else { 'Start focus timer' }
+    $script:MiFocusShow.Visible = [bool]$script:Focus
+    $script:MiFocusStop.Visible = $running
+})
 
 $script:Tray.ContextMenuStrip = $menu
 $script:Tray.add_DoubleClick({ Show-CheckIn 'Check-in' })
@@ -735,6 +1227,10 @@ $script:Timer.Interval = [int]$script:Cfg.SampleEverySeconds * 1000
 $script:Timer.add_Tick({ Invoke-Tick })
 $script:Timer.Start()
 
+$script:FocusTimer = New-Object Windows.Forms.Timer
+$script:FocusTimer.Interval = 1000
+$script:FocusTimer.add_Tick({ Invoke-FocusTick })
+
 # first tick shortly after start-up (shows the morning question right away)
 $script:StartTimer = New-Object Windows.Forms.Timer
 $script:StartTimer.Interval = 2000
@@ -744,6 +1240,7 @@ $script:StartTimer.Start()
 Write-BotLog "started, dashboard at $script:DashboardUrl"
 [Windows.Forms.Application]::Run((New-Object Windows.Forms.ApplicationContext))
 
+if (Test-FocusRunning) { Save-FocusSession $false }
 $script:Timer.Stop()
 Save-Today
 [WorkLogServer]::Stop()

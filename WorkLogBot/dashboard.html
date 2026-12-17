@@ -262,8 +262,10 @@ function analyze(day) {
     else if (t.name !== NO_TASK && slot < SLOTS) t.color = `var(--s${++slot})`;
     else { t.color = 'var(--other)'; t.other = true; }
   }
+  const focus = (day.focus || []).map(f => { const s = toSec(f.start); return { ...f, s, e: s + f.seconds }; }).sort((a, b) => a.s - b.s);
   return {
     date: day.date, act, checkins: day.checkins || [], tasks: taskList,
+    focus, focusSec: focus.reduce((n, f) => n + f.seconds, 0),
     apps: [...apps.entries()].map(([name, sec]) => ({ name, sec })).sort((a, b) => b.sec - a.sec),
     windows: [...wins.values()].sort((a, b) => b.sec - a.sec),
     work, brk, first: act.length ? first : 0, last,
@@ -325,14 +327,15 @@ async function renderDay(fresh) {
     return;
   }
 
-  const workTasks = an.tasks.filter(t => !t.isBreak).length;
+  const done = an.focus.filter(f => f.completed).length;
+  const focusNote = an.focus.length ? `${an.focus.length} session${an.focus.length > 1 ? 's' : ''} · ${done} completed` : 'no focus sessions';
   $('#content').innerHTML = `
     <section class="tiles" aria-label="Day totals">
       <div class="tile hero"><div class="label">Work time</div><div class="value">${dur(an.work)}</div><div class="note">excludes breaks and idle time</div></div>
       <div class="tile"><div class="label">Timesheet hours</div><div class="value">${quarter(an.work)} h</div><div class="note">rounded to ¼ hour</div></div>
       <div class="tile"><div class="label">Day span</div><div class="value">${an.act.length ? clock(an.first) + '–' + clock(an.last) : '–'}</div><div class="note">first to last activity</div></div>
       <div class="tile"><div class="label">Breaks</div><div class="value">${dur(an.brk)}</div><div class="note">labelled break or lunch</div></div>
-      <div class="tile"><div class="label">Tasks</div><div class="value">${workTasks}</div><div class="note">${an.checkins.length} check-ins</div></div>
+      <div class="tile"><div class="label">Focus time</div><div class="value">${dur(an.focusSec)}</div><div class="note">${focusNote}</div></div>
     </section>
 
     <section class="card">
@@ -354,8 +357,8 @@ async function renderDay(fresh) {
     </div>
 
     <section class="card">
-      <h2>Check-ins and notes</h2>
-      <div class="card-sub">What you told the bot during the day.</div>
+      <h2>Check-ins, notes and focus</h2>
+      <div class="card-sub">What you told the bot during the day, and your focus sessions.</div>
       ${checkinList(an)}
     </section>
 
@@ -393,6 +396,7 @@ function timelineLegend(an) {
     items.push(`<span><i class="sw" style="background:${t.color}"></i>${esc(t.name)}</span>`);
   }
   if (other) items.push(`<span><i class="sw" style="background:var(--other)"></i>Other tasks</span>`);
+  if (an.focus.length) items.push(`<span><i class="sw" style="background:var(--ink);height:4px;border-radius:2px"></i>Focus session</span>`);
   if (an.act.some(a => a.away))
     items.push(`<span><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="3" style="fill:var(--ink-2)"/><rect width="10" height="10" rx="3" fill="url(#hatchKey)"/></svg>Away from PC (meeting, call…)</span>`);
   return `<svg width="0" height="0" style="position:absolute"><defs><pattern id="hatchKey" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" style="fill:var(--surface)" opacity=".6"/></pattern></defs></svg>
@@ -403,9 +407,11 @@ function renderTimeline(an) {
   const el = $('#timeline');
   if (!el) return;
   if (!an.act.length) { el.innerHTML = '<p class="empty">No activity recorded.</p>'; return; }
-  const h0 = Math.floor(an.first / 3600), h1 = Math.max(h0 + 1, Math.ceil(an.last / 3600));
+  const lo = Math.min(an.first, ...an.focus.map(f => f.s)), hi = Math.max(an.last, ...an.focus.map(f => f.e));
+  const h0 = Math.floor(lo / 3600), h1 = Math.max(h0 + 1, Math.ceil(hi / 3600));
   const t0 = h0 * 3600, span = (h1 - h0) * 3600;
-  const W = Math.max(el.clientWidth, 320), barY = 4, barH = 36, H = barY + barH + 22;
+  const hasFocus = an.focus.length > 0;
+  const W = Math.max(el.clientWidth, 320), focusY = 4, focusH = 6, barY = hasFocus ? focusY + focusH + 6 : 4, barH = 36, H = barY + barH + 22;
   const x = s => (s - t0) / span * W;
   let g = `<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
     <rect width="3" height="6" style="fill:var(--surface)" opacity=".55"/></pattern></defs>`;
@@ -427,6 +433,13 @@ function renderTimeline(an) {
     g += `<rect x="${sx.toFixed(1)}" y="${barY}" width="${w.toFixed(1)}" height="${barH}" style="fill:${color}" data-tip="${esc(tip)}"/>`;
     if (a.away) g += `<rect x="${sx.toFixed(1)}" y="${barY}" width="${w.toFixed(1)}" height="${barH}" fill="url(#hatch)" data-tip="${esc(tip)}"/>`;
   });
+  // focus sessions: a thin strip above the activity bar
+  for (const f of an.focus) {
+    const fx = x(f.s), fw = Math.max(3, f.seconds / span * W);
+    const tip = `<b>Focus session</b>\n${clock(f.s)}–${clock(f.e)} · ${dur(f.seconds)} of ${f.plannedMinutes} min planned\n${f.completed ? 'Completed' : 'Stopped early'}${f.task ? ' · ' + esc(f.task) : ''}`;
+    g += `<rect x="${fx.toFixed(1)}" y="${focusY}" width="${fw.toFixed(1)}" height="${focusH}" rx="3" style="fill:var(--ink)" data-tip="${esc(tip)}"/>`;
+    g += `<rect x="${fx.toFixed(1)}" y="0" width="${fw.toFixed(1)}" height="${focusY + focusH + 4}" fill="transparent" data-tip="${esc(tip)}"/>`;
+  }
   el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Timeline of the day from ${pad(h0)}:00 to ${pad(h1 % 24)}:00">${g}</svg>`;
 }
 
@@ -440,14 +453,19 @@ function appBars(an) {
 }
 
 function checkinList(an) {
-  if (!an.checkins.length) return '<p class="empty">No check-ins on this day.</p>';
-  return `<ul class="checkins">${an.checkins.map(c => {
-    let note = '';
-    if (c.note) note = c.noteFor && c.noteFor !== c.task
-      ? `<div class="n">Note on “${esc(c.noteFor)}”: ${esc(c.note)}</div>` : `<div class="n">${esc(c.note)}</div>`;
-    const sw = `<span class="sw" style="background:${an.colorOf(c.task || NO_TASK)}"></span>`;
-    return `<li><time>${esc(c.time.slice(0, 5))}</time><div><div class="taskname">${sw}<span class="t">${esc(c.task || NO_TASK)}</span></div>${note}</div></li>`;
-  }).join('')}</ul>`;
+  if (!an.checkins.length && !an.focus.length) return '<p class="empty">No check-ins on this day.</p>';
+  const items = [
+    ...an.checkins.map(c => {
+      let note = '';
+      if (c.note) note = c.noteFor && c.noteFor !== c.task
+        ? `<div class="n">Note on “${esc(c.noteFor)}”: ${esc(c.note)}</div>` : `<div class="n">${esc(c.note)}</div>`;
+      const sw = `<span class="sw" style="background:${an.colorOf(c.task || NO_TASK)}"></span>`;
+      return { s: toSec(c.time), html: `<li><time>${esc(c.time.slice(0, 5))}</time><div><div class="taskname">${sw}<span class="t">${esc(c.task || NO_TASK)}</span></div>${note}</div></li>` };
+    }),
+    ...an.focus.map(f => ({ s: f.s, html: `<li><time>${clock(f.s)}</time><div><div class="taskname"><span class="sw" style="background:var(--ink);height:4px;border-radius:2px"></span><span class="t">Focus session · ${dur(f.seconds)}</span></div>
+      <div class="n">${f.completed ? 'Completed' : 'Stopped early'} · ${f.plannedMinutes} min planned${f.task ? ' · ' + esc(f.task) : ''}</div></div></li>` }))
+  ].sort((a, b) => a.s - b.s);
+  return `<ul class="checkins">${items.map(i => i.html).join('')}</ul>`;
 }
 
 function windowTable(an) {
